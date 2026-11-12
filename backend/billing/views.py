@@ -3,14 +3,15 @@ from django.db.models import Q, Sum
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from accounts.models import Role
 from scheduling.models import Booking, BookingItem, BookingStatus
 
-from . import services
-from .models import Invoice, InvoiceLine
+from . import services, zalopay
+from .models import Invoice, InvoiceLine, PaymentTransaction
 
 
 class InvoiceLineSerializer(serializers.ModelSerializer):
@@ -37,6 +38,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
     booking_start_at = serializers.DateTimeField(source='booking.start_at', read_only=True)
     channel = serializers.CharField(source='booking.channel', read_only=True)
     received_by_name = serializers.SerializerMethodField()
+    zp_trans_id = serializers.SerializerMethodField()
 
     class Meta:
         model = Invoice
@@ -46,7 +48,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             'pet_id', 'pet_name', 'pet_species', 'pet_breed', 'pet_weight_kg', 'pet_size_class',
             'package_name', 'staff_name', 'booking_start_at', 'channel',
             'subtotal', 'total', 'status', 'payment_method', 'paid_at',
-            'received_by_name', 'void_reason', 'created_at', 'lines',
+            'received_by_name', 'zp_trans_id', 'void_reason', 'created_at', 'lines',
         ]
 
     def get_staff_name(self, inv):
@@ -57,6 +59,12 @@ class InvoiceSerializer(serializers.ModelSerializer):
     def get_received_by_name(self, inv):
         u = inv.received_by
         return (u.full_name or u.username) if u else None
+
+    def get_zp_trans_id(self, inv):
+        for tx in inv.transactions.all():
+            if tx.status == PaymentTransaction.Status.PAID and tx.zp_trans_id:
+                return tx.zp_trans_id
+        return None
 
 
 class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
@@ -72,7 +80,7 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cr
         qs = Invoice.objects.select_related(
             'booking__client', 'booking__pet', 'booking__package',
             'booking__staff__user', 'received_by'
-        ).prefetch_related('lines')
+        ).prefetch_related('lines', 'transactions')
         if u.role == Role.CUSTOMER:
             qs = qs.filter(booking__client__user=u)
 
@@ -142,8 +150,9 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cr
             if hasattr(booking, 'invoice'):
                 return Response(InvoiceSerializer(booking.invoice).data, status=status.HTTP_200_OK)
             inv = services.create_invoice(booking)
-            if request.data.get('is_paid') and request.data.get('payment_method'):
-                inv = services.pay(inv, request.user, request.data.get('payment_method'))
+            pm = request.data.get('payment_method')
+            if request.data.get('is_paid') and pm and pm != Invoice.Method.ZALOPAY:
+                inv = services.pay(inv, request.user, pm)
             return Response(InvoiceSerializer(inv).data, status=status.HTTP_201_CREATED)
 
         # Lập hóa đơn trực tiếp tại quầy (walk-in)
@@ -220,8 +229,9 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cr
         booking.save(update_fields=['total_price'])
 
         inv = services.create_invoice(booking)
-        if request.data.get('is_paid') and request.data.get('payment_method'):
-            inv = services.pay(inv, request.user, request.data.get('payment_method'))
+        pm = request.data.get('payment_method')
+        if request.data.get('is_paid') and pm and pm != Invoice.Method.ZALOPAY:
+            inv = services.pay(inv, request.user, pm)
 
         return Response(InvoiceSerializer(inv).data, status=status.HTTP_201_CREATED)
 
@@ -280,3 +290,42 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cr
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         response['Access-Control-Expose-Headers'] = 'Content-Disposition'
         return response
+
+    @action(detail=True, methods=['post'], url_path='zalopay/create')
+    def zalopay_create(self, request, pk=None):
+        if request.user.role not in (Role.RECEPTIONIST, Role.MANAGER, Role.CUSTOMER):
+            raise PermissionDenied()
+        inv = self.get_object()
+        tx = zalopay.create_for_invoice(inv, request.user)
+        return Response(zalopay.serialize_transaction(tx), status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='zalopay/query')
+    def zalopay_query(self, request, pk=None):
+        if request.user.role not in (Role.RECEPTIONIST, Role.MANAGER, Role.CUSTOMER):
+            raise PermissionDenied()
+        inv = self.get_object()
+        res = zalopay.query_for_invoice(inv, request.data.get('app_trans_id'))
+        tx = res['transaction']
+        out_inv = res['invoice']
+        return Response({
+            'paid': res['paid'],
+            'failed': res.get('failed', False),
+            'expired': res.get('expired', False),
+            'status': res['status'],
+            'return_code': res['return_code'],
+            'sub_return_code': res.get('sub_return_code'),
+            'return_message': res['return_message'],
+            'transaction': zalopay.serialize_transaction(tx) if tx else None,
+            'invoice': InvoiceSerializer(out_inv).data if out_inv else None,
+        })
+
+
+class ZaloPayCallbackView(APIView):
+    """Webhook Server-to-Server nhận thông báo kết quả thanh toán từ ZaloPay."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        result = zalopay.process_callback(request.data if isinstance(request.data, dict) else {})
+        return Response(result, status=status.HTTP_200_OK)

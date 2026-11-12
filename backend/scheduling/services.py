@@ -346,10 +346,20 @@ def update_booking(booking, user, pet=None, package_id=None, service_ids=None, s
     has_package = package_id is not None
     has_services = service_ids is not None
 
+    paid_invoice = getattr(booking, 'invoice', None)
+    is_prepaid = bool(paid_invoice and paid_invoice.status == 'paid')
+    if is_prepaid and new_pet.pk != booking.pet_id:
+        raise Conflict('already_paid', 'Lịch hẹn đã thanh toán trước, không thể đổi thú cưng.')
+
     if has_package or has_services:
         pkg_id = package_id if has_package else (booking.package_id if not has_services else None)
         svc_ids = service_ids if has_services else (None if has_package else [i.service_id for i in booking.items.all()])
         package, items, total, end_at = build_items(new_pet, pkg_id, svc_ids, new_start_at)
+        if is_prepaid:
+            old_svc_ids = [i.service_id for i in booking.items.order_by('position')]
+            new_svc_ids = [i['service'].pk for i in items]
+            if (package and package.pk) != booking.package_id or new_svc_ids != old_svc_ids or total != paid_invoice.total:
+                raise Conflict('already_paid', 'Lịch hẹn đã thanh toán trước, không thể thay đổi dịch vụ hoặc giá.')
         items_payload = [dict(service=i['service'], start_at=i['start_at'], end_at=i['end_at'],
                               resource_type=i['resource_type']) for i in items]
         check_slot(Spa.get(), new_pet, items_payload, new_start_at, end_at, new_staff, exclude_id=booking.pk)

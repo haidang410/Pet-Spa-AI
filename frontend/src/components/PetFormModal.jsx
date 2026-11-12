@@ -95,7 +95,7 @@ export const CAT_BREEDS = [
 ]
 
 /** Chuẩn hóa xâu tiếng Việt bỏ dấu để tìm kiếm nhanh */
-const removeDiacritics = (str = '') =>
+export const removeDiacritics = (str = '') =>
   str
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -215,14 +215,16 @@ export default function PetFormModal({ pet, clientId, clientName, isCustomer, on
     if (isCustomer) delete body.client
     else body.client = pet?.client || clientId
     let createdPet = false
+    let savedPet = null
     setBusy(true)
     try {
-      if (pet?.id) await api(`/pets/${pet.id}`, { method: 'PATCH', body })
-      else {
-        const newPet = await api('/pets', { method: 'POST', body })
+      if (pet?.id) {
+        savedPet = await api(`/pets/${pet.id}`, { method: 'PATCH', body })
+      } else {
+        savedPet = await api('/pets', { method: 'POST', body })
         createdPet = true
         for (const vaccination of vaccinations) {
-          await api(`/pets/${newPet.id}/vaccinations`, {
+          await api(`/pets/${savedPet.id}/vaccinations`, {
             method: 'POST',
             body: {
               vaccine_name: vaccination.vaccine_name.trim(),
@@ -233,12 +235,12 @@ export default function PetFormModal({ pet, clientId, clientName, isCustomer, on
         }
       }
       message.success(pet?.id ? 'Đã cập nhật hồ sơ thú.' : `Đã thêm bé ${body.name}.`)
-      onSaved?.()
+      onSaved?.(savedPet)
       onClose()
     } catch (e) {
       if (createdPet) {
         message.warning('Đã tạo hồ sơ thú cưng nhưng chưa lưu được thông tin tiêm phòng. Hãy thêm mũi tiêm trong hồ sơ thú cưng.')
-        onSaved?.()
+        onSaved?.(savedPet)
         onClose()
         return
       }

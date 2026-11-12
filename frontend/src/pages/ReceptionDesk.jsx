@@ -705,7 +705,14 @@ export default function ReceptionDesk() {
                     <Tag color="blue" style={{ fontWeight: 600, margin: 0 }}>
                       ⏰ {dayjs(bk.start_at).format('HH:mm')} - {dayjs(bk.end_at).format('HH:mm')}
                     </Tag>
-                    <Text type="secondary" style={{ fontSize: 11 }}>#{bk.id}</Text>
+                    <Space size={4}>
+                      {bk.invoice?.status === 'paid' && (
+                        <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+                          Đã trả trước{bk.invoice.payment_method === 'zalopay' ? ' (ZaloPay)' : ''}
+                        </Tag>
+                      )}
+                      <Text type="secondary" style={{ fontSize: 11 }}>#{bk.id}</Text>
+                    </Space>
                   </div>
 
                   {/* Thông tin bé cưng với PetAvatar đồng bộ */}

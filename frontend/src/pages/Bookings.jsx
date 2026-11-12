@@ -7,7 +7,7 @@ import {
 import {
   CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined,
   CloseCircleOutlined, DesktopOutlined, DollarOutlined, EditOutlined, EyeOutlined, PlayCircleOutlined,
-  LeftOutlined, PlusOutlined, ReloadOutlined, RightOutlined, RobotOutlined, TableOutlined, UserOutlined, WarningOutlined,
+  LeftOutlined, PlusOutlined, QrcodeOutlined, ReloadOutlined, RightOutlined, RobotOutlined, TableOutlined, UserOutlined, WarningOutlined,
 } from '@ant-design/icons'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import dayjs from 'dayjs'
@@ -16,6 +16,7 @@ import { useAuth } from '../auth.jsx'
 import AiPackageModal from '../components/AiPackageModal.jsx'
 import RowPerPageSelect from '../components/RowPerPageSelect.jsx'
 import PetAvatar from '../components/PetAvatar.jsx'
+import ZaloPayQrModal from '../components/ZaloPayQrModal.jsx'
 
 const { Title, Text, Paragraph } = Typography
 const WEEKDAYS = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ nhật']
@@ -93,6 +94,10 @@ export default function Bookings() {
   // Form gán thợ
   const [assignModalOpen, setAssignModalOpen] = useState(false)
   const [selectedStaffId, setSelectedStaffId] = useState(null)
+
+  // Thanh toán ZaloPay QR
+  const [payOnCreate, setPayOnCreate] = useState('later')
+  const [zpModal, setZpModal] = useState({ open: false, targetId: null, title: '', subtitle: '', amount: 0 })
 
   const [form] = Form.useForm()
   const weekFocusDate = selectedDate || dayjs()
@@ -325,8 +330,19 @@ export default function Bookings() {
     form.resetFields()
     setSelectedClientId(null)
     setQuoteData(null)
+    setPayOnCreate('later')
     setCreateModalOpen(true)
     return ensureMetaLoaded()
+  }
+
+  const openBookingZaloPay = (bk) => {
+    setZpModal({
+      open: true,
+      targetId: bk.id,
+      title: `Thanh toán lịch hẹn #${bk.id}`,
+      subtitle: `${bk.pet_info?.name || bk.pet_name || 'Thú cưng'} · ${dayjs(bk.start_at).format('HH:mm DD/MM/YYYY')}`,
+      amount: Number(bk.total_price || 0),
+    })
   }
 
   // Mở modal sửa / dời lịch
@@ -426,6 +442,32 @@ export default function Bookings() {
 
   // Tự động nhận diện query params khi chuyển từ trang khác sang
   useEffect(() => {
+    const zpReturn = searchParams.get('zp_return')
+    const zpBookingId = searchParams.get('booking_id')
+    if (zpReturn === '1' && zpBookingId) {
+      const id = Number(zpBookingId)
+      const apptransid = searchParams.get('apptransid') || undefined
+      setSearchParams({}, { replace: true })
+      api(`/bookings/${id}/zalopay/query`, {
+        method: 'POST',
+        body: apptransid ? { app_trans_id: apptransid } : {},
+      })
+        .then((res) => {
+          if (res?.paid) {
+            message.success('Thanh toán ZaloPay thành công! Hóa đơn trả trước đã được ghi nhận.')
+          } else {
+            message.info(res?.return_message || 'Đang đồng bộ trạng thái thanh toán ZaloPay.')
+          }
+          loadBookings()
+          openDetail(id)
+        })
+        .catch(() => {
+          loadBookings()
+          openDetail(id)
+        })
+      return
+    }
+
     const bookingIdParam = searchParams.get('id') || searchParams.get('booking_id')
     if (bookingIdParam) {
       openDetail(Number(bookingIdParam))
@@ -560,10 +602,15 @@ export default function Bookings() {
       }
       if (values.staff) payload.staff = values.staff
 
-      await api('/bookings', { method: 'POST', body: JSON.stringify(payload) })
-      message.success(isCustomer ? 'Đã gửi yêu cầu đặt lịch (chờ spa duyệt)!' : 'Đã tạo lịch hẹn thành công!')
+      const created = await api('/bookings', { method: 'POST', body: JSON.stringify(payload) })
       setCreateModalOpen(false)
       loadBookings()
+      if (payOnCreate === 'zalopay' && created?.id) {
+        message.success('Đã tạo lịch hẹn! Vui lòng quét mã QR ZaloPay để thanh toán.')
+        openBookingZaloPay(created)
+      } else {
+        message.success(isCustomer ? 'Đã gửi yêu cầu đặt lịch (chờ spa duyệt)!' : 'Đã tạo lịch hẹn thành công!')
+      }
     } catch (e) {
       const fields = toFormErrors(e)
       if (fields.length) form.setFields(fields)
@@ -768,14 +815,25 @@ export default function Bookings() {
               Sửa
             </Button>
           )}
-          {b.status === 'completed' && b.invoice && (
+          {b.invoice && (
             <Button
               size="small"
               icon={<DollarOutlined />}
               onClick={(e) => { e.stopPropagation(); nav(`/app/hoa-don?id=${b.invoice.id}`) }}
               className="booking-row-action booking-row-action-invoice"
             >
-              Xem HĐ
+              {b.invoice.status === 'paid' ? 'HĐ (Đã TT)' : 'Xem HĐ'}
+            </Button>
+          )}
+          {(!b.invoice || b.invoice.status === 'unpaid') && !['cancelled', 'completed'].includes(b.status) && (isCustomer || isFrontDesk) && (
+            <Button
+              size="small"
+              icon={<QrcodeOutlined />}
+              onClick={(e) => { e.stopPropagation(); openBookingZaloPay(b) }}
+              className="booking-row-action"
+              style={{ color: '#0068ff', borderColor: '#91caff' }}
+            >
+              ZaloPay
             </Button>
           )}
           {b.status === 'completed' && !b.invoice && isFrontDesk && (
@@ -1215,18 +1273,34 @@ export default function Bookings() {
               ))}
             </Card>
 
-            {/* Hóa đơn đính kèm (nếu đã xong) */}
+            {/* Hóa đơn đính kèm / Thanh toán trực tuyến */}
             {detailBooking.invoice ? (
               <Card size="small" title="Thông tin Hóa đơn thanh toán" style={{ background: '#f0fdfa', borderColor: '#99f6e4' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   <div>
                     <Text strong style={{ fontSize: 15 }}>HĐ: {detailBooking.invoice.invoice_no}</Text>
-                    <div>Tổng tiền: <Text strong style={{ color: '#0f8b8d', fontSize: 16 }}>{money(detailBooking.invoice.total)}</Text></div>
+                    <div>
+                      Tổng tiền: <Text strong style={{ color: '#0f8b8d', fontSize: 16 }}>{money(detailBooking.invoice.total)}</Text>
+                      {detailBooking.invoice.payment_method === 'zalopay' && (
+                        <Tag color="blue" style={{ marginLeft: 8 }}>ZaloPay</Tag>
+                      )}
+                    </div>
                   </div>
                   <Space>
                     <Tag color={detailBooking.invoice.status === 'paid' ? 'success' : 'gold'}>
                       {detailBooking.invoice.status === 'paid' ? 'Đã thu tiền' : 'Chưa thu tiền'}
                     </Tag>
+                    {detailBooking.invoice.status === 'unpaid' && (isCustomer || isFrontDesk) && (
+                      <Button
+                        type="primary"
+                        size="small"
+                        icon={<QrcodeOutlined />}
+                        onClick={() => openBookingZaloPay(detailBooking)}
+                        style={{ background: '#0068ff', borderColor: '#0068ff' }}
+                      >
+                        Thanh toán QR ZaloPay
+                      </Button>
+                    )}
                     <Button
                       type="primary"
                       size="small"
@@ -1253,6 +1327,25 @@ export default function Bookings() {
                     style={{ background: '#d97706', borderColor: '#d97706', fontWeight: 600 }}
                   >
                     Lập hóa đơn & Thu tiền
+                  </Button>
+                </div>
+              </Card>
+            ) : !['cancelled', 'completed'].includes(detailBooking.status) && (isCustomer || isFrontDesk) ? (
+              <Card size="small" style={{ background: '#eff6ff', borderColor: '#bfdbfe' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <div>
+                    <Text strong style={{ color: '#1d4ed8' }}>Thanh toán trước qua ZaloPay</Text>
+                    <div style={{ fontSize: 12, color: '#1e40af' }}>
+                      Quét mã QR ZaloPay để thanh toán ngay {money(detailBooking.total_price)} cho lịch hẹn này
+                    </div>
+                  </div>
+                  <Button
+                    type="primary"
+                    icon={<QrcodeOutlined />}
+                    onClick={() => openBookingZaloPay(detailBooking)}
+                    style={{ background: '#0068ff', borderColor: '#0068ff', fontWeight: 600 }}
+                  >
+                    Thanh toán QR ZaloPay
                   </Button>
                 </div>
               </Card>
@@ -1341,12 +1434,12 @@ export default function Bookings() {
         open={createModalOpen}
         onCancel={() => setCreateModalOpen(false)}
         width={700}
-        onCancel={() => setCreateModalOpen(false)}
-        width={680}
         footer={[
           <Button key="back" onClick={() => setCreateModalOpen(false)}>Hủy</Button>,
           <Button key="quote" loading={quoting} onClick={handleQuote}>Kiểm tra chỗ & Báo giá</Button>,
-          <Button key="submit" type="primary" loading={loading} onClick={handleCreateBooking}>Xác nhận đặt</Button>,
+          <Button key="submit" type="primary" loading={loading} onClick={handleCreateBooking}>
+            {payOnCreate === 'zalopay' ? 'Đặt lịch & Tạo QR ZaloPay' : 'Xác nhận đặt'}
+          </Button>,
         ]}
       >
         <Form form={form} layout="vertical" initialValues={{ booking_type: 'package' }}>
@@ -1564,6 +1657,17 @@ export default function Bookings() {
           <Form.Item name="customer_note" label="Ghi chú đặc biệt cho spa (nếu có)">
             <Input.TextArea rows={2} placeholder="Ví dụ: Bé sợ tiếng sấy mạnh, bé đang hơi nhát người lạ..." />
           </Form.Item>
+
+          {(isCustomer || isFrontDesk) && (
+            <Form.Item label="Hình thức thanh toán" style={{ marginBottom: 8 }}>
+              <Radio.Group value={payOnCreate} onChange={(e) => setPayOnCreate(e.target.value)}>
+                <Space direction="vertical" size={6}>
+                  <Radio value="later">Thanh toán sau tại quầy khi hoàn tất</Radio>
+                  <Radio value="zalopay">📱 Thanh toán online ngay bằng QR Code ZaloPay (Sandbox)</Radio>
+                </Space>
+              </Radio.Group>
+            </Form.Item>
+          )}
 
           {/* KẾT QUẢ BÁO GIÁ VÀ KIỂM TRA CHỖ */}
           {quoteData && (
@@ -1891,6 +1995,22 @@ export default function Bookings() {
             handleQuote()
           }
         }}
+      />
+
+      <ZaloPayQrModal
+        open={zpModal.open}
+        targetType="booking"
+        targetId={zpModal.targetId}
+        title={zpModal.title}
+        subtitle={zpModal.subtitle}
+        amount={zpModal.amount}
+        onPaid={() => {
+          loadBookings()
+          if (detailOpen && detailBooking?.id === zpModal.targetId) {
+            openDetail(zpModal.targetId)
+          }
+        }}
+        onClose={() => setZpModal((prev) => ({ ...prev, open: false }))}
       />
     </div>
   )

@@ -79,7 +79,15 @@ class BookingSerializer(serializers.ModelSerializer):
 
     def get_invoice(self, b):
         inv = getattr(b, 'invoice', None)
-        return {'id': inv.pk, 'invoice_no': inv.invoice_no, 'status': inv.status, 'total': inv.total} if inv else None
+        if not inv:
+            return None
+        return {
+            'id': inv.pk,
+            'invoice_no': inv.invoice_no,
+            'status': inv.status,
+            'payment_method': inv.payment_method,
+            'total': inv.total,
+        }
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -317,6 +325,38 @@ class BookingViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
             {'severity': 'warn', 'code': 'unpaid', 'detail': 'Hóa đơn chưa được thu tiền.'}]
         return Response(out)
 
+    @action(detail=True, methods=['post'], url_path='zalopay/create')
+    def zalopay_create(self, request, pk=None):
+        if request.user.role == Role.TECHNICIAN:
+            raise PermissionDenied()
+        from billing import zalopay
+        booking = self.get_object()
+        tx = zalopay.create_for_booking(booking, request.user)
+        return Response(zalopay.serialize_transaction(tx), status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='zalopay/query')
+    def zalopay_query(self, request, pk=None):
+        if request.user.role == Role.TECHNICIAN:
+            raise PermissionDenied()
+        from billing import zalopay
+        from billing.views import InvoiceSerializer
+        booking = self.get_object()
+        res = zalopay.query_for_booking(booking, request.data.get('app_trans_id'))
+        tx = res['transaction']
+        out_inv = res['invoice']
+        return Response({
+            'paid': res['paid'],
+            'failed': res.get('failed', False),
+            'expired': res.get('expired', False),
+            'status': res['status'],
+            'return_code': res['return_code'],
+            'sub_return_code': res.get('sub_return_code'),
+            'return_message': res['return_message'],
+            'transaction': zalopay.serialize_transaction(tx) if tx else None,
+            'invoice': InvoiceSerializer(out_inv).data if out_inv else None,
+            'booking': self._out(booking, request) if res['paid'] else None,
+        })
+
 
 class DashboardView(APIView):
     """dashboard/today & dashboard/daily — tổng quan ngày cho Lễ tân/Quản lý (SPA-20). Doanh thu chỉ cộng hóa đơn đã thu."""
@@ -430,11 +470,14 @@ class DashboardView(APIView):
         # Phân bổ hình thức thanh toán hôm nay
         cash_paid = paid.filter(payment_method='cash')
         transfer_paid = paid.filter(payment_method='transfer')
+        zalopay_paid = paid.filter(payment_method='zalopay')
         payment_distribution = {
             'cash_count': cash_paid.count(),
             'cash_total': sum(i.total for i in cash_paid),
             'transfer_count': transfer_paid.count(),
             'transfer_total': sum(i.total for i in transfer_paid),
+            'zalopay_count': zalopay_paid.count(),
+            'zalopay_total': sum(i.total for i in zalopay_paid),
             'unpaid_count': unpaid.count(),
             'unpaid_total': sum(i.total for i in unpaid),
         }

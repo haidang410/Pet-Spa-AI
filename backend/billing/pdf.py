@@ -228,7 +228,15 @@ def generate_invoice_pdf(data: dict) -> bytes:
 
         # Payment details
         pay_method = data.get('payment_method')
-        method_str = 'Tiền mặt tại quầy' if pay_method == 'cash' else ('Chuyển khoản VietQR' if pay_method == 'transfer' else 'Chưa thanh toán')
+        if pay_method == 'cash':
+            method_str = 'Tiền mặt tại quầy'
+        elif pay_method == 'transfer':
+            method_str = 'Chuyển khoản VietQR'
+        elif pay_method == 'zalopay':
+            zp_id = data.get('zp_trans_id')
+            method_str = f'Thanh toán online ZaloPay (Mã GD: {zp_id})' if zp_id else 'Thanh toán online ZaloPay'
+        else:
+            method_str = 'Chưa thanh toán'
         paid_at = data.get('paid_at')
         time_str = f" · Thời gian thu: {str(paid_at).replace('T', ' ')[:16]}" if paid_at else ''
         cashier = data.get('received_by_name')

@@ -123,6 +123,45 @@ class AiLlmProviderTests(TestCase):
         self.assertNotIn('Gói VIP', [s['package_name'] for s in r.data])
 
 
+@override_settings(OPENROUTER_API_KEY='', GEMINI_API_KEY='test-gemini-key', AI_PROVIDER='gemini')
+class AiGeminiProviderTests(TestCase):
+    """AI_PROVIDER=gemini: chat đi qua Google AI Studio, cùng cơ chế fallback."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command('seed_demo', verbosity=0)
+
+    @mock.patch('ai_assistant.gemini_provider.urllib.request.urlopen')
+    def test_chat_uses_gemini_and_logs_engine(self, urlopen):
+        import io, json
+        body = json.dumps({'candidates': [{'content': {'parts': [{'text': 'Dạ em chào anh/chị ạ!'}]}}]}).encode()
+        urlopen.return_value.__enter__.return_value = io.BytesIO(body)
+        r = APIClient().post(f'{API}/ai/chat', {'question': 'Xin chào'}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertIn('em chào', r.data['answer'])
+        self.assertIn('generativelanguage.googleapis.com', urlopen.call_args[0][0].full_url)
+        self.assertTrue(AiLog.objects.filter(kind='chat', engine__startswith='rules-v1+').exists())
+
+    @mock.patch('ai_assistant.gemini_provider.urllib.request.urlopen', side_effect=OSError('offline'))
+    def test_chat_falls_back_to_template_when_gemini_fails(self, _):
+        r = APIClient().post(f'{API}/ai/chat', {'question': 'Quy định an toàn bàn cắt tỉa như thế nào?'}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('bàn cắt tỉa', r.data['answer'].lower())
+        self.assertTrue(AiLog.objects.filter(kind='chat', engine='rules-v1').exists())
+
+    @mock.patch('ai_assistant.llm_provider.urllib.request.urlopen')
+    def test_openrouter_mode_never_calls_gemini(self, urlopen):
+        import io, json
+        with override_settings(AI_PROVIDER='openrouter', OPENROUTER_API_KEY='test-key'):
+            body = json.dumps({'choices': [{'message': {'content': 'Dạ em chào anh/chị ạ!'}}]}).encode()
+            urlopen.return_value.__enter__.return_value = io.BytesIO(body)
+            r = APIClient().post(f'{API}/ai/chat', {'question': 'Xin chào'}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        urls = [call[0][0].full_url for call in urlopen.call_args_list]
+        self.assertTrue(urls)
+        self.assertTrue(all('openrouter.ai' in url for url in urls), urls)
+
+
 class AiDataViaApiTests(TestCase):
     """Lop AI chi duoc lay du lieu qua API, khong doc thang DB cua module nghiep vu."""
 

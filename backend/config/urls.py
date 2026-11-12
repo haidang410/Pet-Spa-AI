@@ -42,6 +42,7 @@ api_patterns = [
     path('dashboard/daily', scheduling.DashboardView.as_view()),
     path('analytics/overview', AnalyticsOverviewView.as_view()),
     path('clients/me', customers.MyClientView.as_view()),  # trước router để không bị nhầm pk
+    path('payments/zalopay/callback', billing.ZaloPayCallbackView.as_view()),
     path('ai/suggest-packages', ai.AiPackageSuggestionView.as_view()),
     path('ai/suggest-staff', ai.AiStaffSuggestionView.as_view()),
     path('ai/suggestions/<int:pk>/decide', ai.AiSuggestionDecideView.as_view()),

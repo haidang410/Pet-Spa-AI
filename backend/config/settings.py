@@ -31,11 +31,32 @@ def _load_env_file(path):
 
 _load_env_file(BASE_DIR / '.env')
 
-# LlmProvider (OpenRouter) - tùy chọn; để trống khóa thì AI chạy bằng rule engine + câu mẫu
+# LlmProvider - tùy chọn; để trống khóa thì AI chạy bằng rule engine + câu mẫu.
+# AI_PROVIDER: auto (OpenRouter trước, rồi Gemini) | openrouter | gemini
+AI_PROVIDER = os.environ.get('AI_PROVIDER', 'auto').strip().lower()
+
+# OpenRouter
 OPENROUTER_API_KEY = os.environ.get('OPENROUTER_API_KEY', '')
 OPENROUTER_MODELS = [m.strip() for m in os.environ.get(
     'OPENROUTER_MODELS', 'google/gemini-2.0-flash-exp:free').split(',') if m.strip()]
 OPENROUTER_TIMEOUT = int(os.environ.get('OPENROUTER_TIMEOUT', '20'))
+
+# Google AI Studio (Gemini) - lấy khóa tại https://aistudio.google.com/apikey
+GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
+GEMINI_MODELS = [m.strip() for m in os.environ.get(
+    'GEMINI_MODELS', 'gemini-2.0-flash').split(',') if m.strip()]
+GEMINI_TIMEOUT = int(os.environ.get('GEMINI_TIMEOUT', '20'))
+
+# Cổng thanh toán ZaloPay (Sandbox v2 mặc định dùng để test)
+ZALOPAY_APP_ID = int(os.environ.get('ZALOPAY_APP_ID', '2554'))
+ZALOPAY_KEY1 = os.environ.get('ZALOPAY_KEY1', 'sdngKKJmqEMzvh5QQcdD2A9XBSKUNaYn')
+ZALOPAY_KEY2 = os.environ.get('ZALOPAY_KEY2', 'trMrHtvjo6myautxDUiAcYsVtaeQ8nhf')
+ZALOPAY_ENDPOINT = os.environ.get('ZALOPAY_ENDPOINT', 'https://sb-openapi.zalopay.vn/v2').rstrip('/')
+ZALOPAY_TIMEOUT = int(os.environ.get('ZALOPAY_TIMEOUT', '15'))
+ZALOPAY_CALLBACK_URL = os.environ.get('ZALOPAY_CALLBACK_URL', '').strip()
+ZALOPAY_REDIRECT_BASE = os.environ.get('ZALOPAY_REDIRECT_BASE', 'http://localhost:5173').rstrip('/')
+# Đơn ZaloPay chỉ có giá trị 15 phút kể từ lúc tạo (theo tài liệu API v2)
+ZALOPAY_ORDER_TTL_SECONDS = int(os.environ.get('ZALOPAY_ORDER_TTL_SECONDS', '900'))
 
 
 # Quick-start development settings - unsuitable for production
@@ -47,7 +68,7 @@ SECRET_KEY = 'django-insecure-f%m89#*&2*go$u2$k0%z3he)w%7#iuru&#8+izg6_nwq(2uy^l
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get('ALLOWED_HOSTS', '').split(',') if h.strip()]
 
 
 # Application definition

@@ -16,8 +16,59 @@ import { api, getToken, money, toFormErrors, unwrap } from '../api.js'
 import { useAuth } from '../auth.jsx'
 import RowPerPageSelect from '../components/RowPerPageSelect.jsx'
 import PetAvatar from '../components/PetAvatar.jsx'
+import PetFormModal, { removeDiacritics } from '../components/PetFormModal.jsx'
+import QuickClientModal from '../components/QuickClientModal.jsx'
+import ZaloPayQrModal from '../components/ZaloPayQrModal.jsx'
 
 const { Title, Text, Paragraph } = Typography
+
+/** Ô Select đi kèm nút + ở cuối để mở popup thêm nhanh ngay trong form */
+function SelectWithAddButton({
+  onAddClick,
+  addTooltip,
+  addDisabled = false,
+  ...selectProps
+}) {
+  return (
+    <div style={{ display: 'flex', gap: 6, width: '100%' }}>
+      <Select
+        {...selectProps}
+        style={{ flex: 1, minWidth: 0, ...selectProps.style }}
+      />
+      <Tooltip title={addTooltip}>
+        <Button
+          icon={<PlusOutlined />}
+          onClick={onAddClick}
+          disabled={addDisabled}
+          aria-label={addTooltip}
+          style={{
+            flexShrink: 0,
+            borderColor: addDisabled ? undefined : '#0f8b8d',
+            color: addDisabled ? undefined : '#0f8b8d',
+          }}
+        />
+      </Tooltip>
+    </div>
+  )
+}
+
+/** Tải toàn bộ trang của một endpoint danh sách (hỗ trợ cả phân trang lẫn mảng phẳng) */
+const fetchAllPages = async (path, extraParams = {}) => {
+  const all = []
+  let pageNum = 1
+  while (pageNum <= 20) {
+    const res = await api(path, { params: { ...extraParams, page: pageNum, page_size: 100 } })
+    if (Array.isArray(res)) {
+      all.push(...res)
+      break
+    }
+    const items = res?.results || []
+    all.push(...items)
+    if (!res?.next || items.length === 0) break
+    pageNum += 1
+  }
+  return all
+}
 
 export const INVOICE_STATUS = {
   unpaid: { label: 'Chưa thu', color: 'gold' },
@@ -51,6 +102,7 @@ export default function Invoices() {
   const [payTarget, setPayTarget] = useState(null)
   const [payMethod, setPayMethod] = useState('cash')
   const [paying, setPaying] = useState(false)
+  const [zpModal, setZpModal] = useState({ open: false, targetId: null, title: '', subtitle: '', amount: 0 })
 
   // Hủy hóa đơn
   const [voidModalOpen, setVoidModalOpen] = useState(false)
@@ -61,15 +113,24 @@ export default function Invoices() {
   // Lập hóa đơn mới
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [createBusy, setCreateBusy] = useState(false)
+  const [createMetaLoading, setCreateMetaLoading] = useState(false)
   const [unbilledBookings, setUnbilledBookings] = useState([])
   const [pets, setPets] = useState([])
   const [clients, setClients] = useState([])
   const [selectedClientId, setSelectedClientId] = useState(null)
+  const [clientSearchText, setClientSearchText] = useState('')
+  const [quickClientOpen, setQuickClientOpen] = useState(false)
+  const [quickPetTarget, setQuickPetTarget] = useState(null)
   const [packages, setPackages] = useState([])
   const [services, setServices] = useState([])
   const [createMode, setCreateMode] = useState('booking') // 'booking' | 'walk_in'
   const [selectedBooking, setSelectedBooking] = useState(null)
   const [createForm] = Form.useForm()
+
+  const selectedClient = useMemo(
+    () => clients.find((c) => c.id === selectedClientId) || null,
+    [clients, selectedClientId],
+  )
 
   const clientAvailablePets = useMemo(() => {
     if (!selectedClientId) return []
@@ -119,6 +180,41 @@ export default function Invoices() {
     loadInvoices()
   }, [loadInvoices])
 
+  // Xử lý return từ cổng ZaloPay (?zp_return=1&invoice_id=...)
+  useEffect(() => {
+    const zpReturn = searchParams.get('zp_return')
+    const zpInvoiceId = searchParams.get('invoice_id')
+    if (zpReturn === '1' && zpInvoiceId) {
+      const invId = Number(zpInvoiceId)
+      const apptransid = searchParams.get('apptransid') || undefined
+      const next = new URLSearchParams(searchParams)
+      next.delete('zp_return')
+      next.delete('invoice_id')
+      next.delete('apptransid')
+      setSearchParams(next, { replace: true })
+      api(`/invoices/${invId}/zalopay/query`, {
+        method: 'POST',
+        body: apptransid ? { app_trans_id: apptransid } : {},
+      })
+        .then((res) => {
+          if (res?.paid) {
+            message.success('Thanh toán ZaloPay thành công! Hóa đơn đã được gạch nợ.')
+          } else {
+            message.info(res?.return_message || 'Đang đồng bộ trạng thái thanh toán ZaloPay.')
+          }
+          loadInvoices()
+          return api(`/invoices/${invId}`)
+        })
+        .then((inv) => {
+          if (inv) {
+            setDetailInvoice(inv)
+            setDetailOpen(true)
+          }
+        })
+        .catch(() => loadInvoices())
+    }
+  }, [searchParams])
+
   // Xử lý mở xem chi tiết hóa đơn nếu có ?id=... từ trang khác sang, đồng thời xóa param khỏi URL ngay lập tức
   useEffect(() => {
     const paramId = searchParams.get('id')
@@ -155,8 +251,12 @@ export default function Invoices() {
     createForm.resetFields()
     setSelectedBooking(null)
     setSelectedClientId(null)
+    setClientSearchText('')
+    setQuickClientOpen(false)
+    setQuickPetTarget(null)
     setCreateMode('booking')
     setCreateModalOpen(true)
+    setCreateMetaLoading(true)
     createForm.setFieldsValue({
       booking_id: preselectedBookingId ? Number(preselectedBookingId) : undefined,
       is_paid: true,
@@ -167,17 +267,17 @@ export default function Invoices() {
     try {
       const [unbilled, pts, pkgs, svcs, clts] = await Promise.all([
         api('/invoices/unbilled-bookings').catch(() => []),
-        api('/pets').catch(() => []),
-        api('/packages').catch(() => []),
-        api('/services').catch(() => []),
-        api('/clients').catch(() => []),
+        fetchAllPages('/pets', { ordering: '-created_at' }).catch(() => []),
+        fetchAllPages('/packages').catch(() => []),
+        fetchAllPages('/services').catch(() => []),
+        fetchAllPages('/clients', { ordering: '-created_at' }).catch(() => []),
       ])
       const unbilledList = unwrap(unbilled)
       setUnbilledBookings(unbilledList)
-      setPets(unwrap(pts))
-      setPackages(unwrap(pkgs))
-      setServices(unwrap(svcs))
-      setClients(unwrap(clts))
+      setPets(pts)
+      setPackages(pkgs)
+      setServices(svcs)
+      setClients(clts)
 
       if (preselectedBookingId) {
         const match = unbilledList.find((b) => Number(b.id) === Number(preselectedBookingId))
@@ -185,6 +285,32 @@ export default function Invoices() {
       }
     } catch {
       // ignore
+    } finally {
+      setCreateMetaLoading(false)
+    }
+  }
+
+  const handleQuickClientCreated = (newClient, newPet) => {
+    if (newClient) {
+      setClients((prev) => [newClient, ...prev.filter((c) => c.id !== newClient.id)])
+      setSelectedClientId(newClient.id)
+      createForm.setFieldValue('client_id', newClient.id)
+      setClientSearchText('')
+    }
+    if (newPet) {
+      setPets((prev) => [newPet, ...prev.filter((p) => p.id !== newPet.id)])
+      createForm.setFieldValue('pet_id', newPet.id)
+    } else if (newClient) {
+      const existingPets = pets.filter((p) => p.client === newClient.id && p.is_active !== false)
+      createForm.setFieldValue('pet_id', existingPets.length === 1 ? existingPets[0].id : undefined)
+    }
+  }
+
+  const handleQuickPetSaved = (savedPet) => {
+    if (!savedPet) return
+    setPets((prev) => [savedPet, ...prev.filter((p) => p.id !== savedPet.id)])
+    if (!selectedClientId || savedPet.client === selectedClientId) {
+      createForm.setFieldValue('pet_id', savedPet.id)
     }
   }
 
@@ -215,12 +341,17 @@ export default function Invoices() {
         body: payload,
       })
 
-      message.success(`Đã lập hóa đơn ${res.invoice_no} thành công!`)
       setCreateModalOpen(false)
       loadInvoices()
-      if (res?.id) {
-        setDetailInvoice(res)
-        setDetailOpen(true)
+      if (values.is_paid && values.payment_method === 'zalopay' && res?.id) {
+        message.success(`Đã lập hóa đơn ${res.invoice_no}! Vui lòng quét mã QR ZaloPay để thu tiền.`)
+        openInvoiceZaloPay(res)
+      } else {
+        message.success(`Đã lập hóa đơn ${res.invoice_no} thành công!`)
+        if (res?.id) {
+          setDetailInvoice(res)
+          setDetailOpen(true)
+        }
       }
     } catch (e) {
       createForm.setFields(toFormErrors(e))
@@ -228,6 +359,16 @@ export default function Invoices() {
     } finally {
       setCreateBusy(false)
     }
+  }
+
+  const openInvoiceZaloPay = (inv) => {
+    setZpModal({
+      open: true,
+      targetId: inv.id,
+      title: `Thanh toán hóa đơn ${inv.invoice_no}`,
+      subtitle: `${inv.client_name || 'Khách hàng'} · ${inv.pet_name || 'Thú cưng'}`,
+      amount: Number(inv.total || 0),
+    })
   }
 
   const openPay = (inv) => {
@@ -238,6 +379,12 @@ export default function Invoices() {
 
   const submitPay = async () => {
     if (!payTarget) return
+    if (payMethod === 'zalopay') {
+      const target = payTarget
+      setPayModalOpen(false)
+      openInvoiceZaloPay(target)
+      return
+    }
     setPaying(true)
     try {
       const updated = await api(`/invoices/${payTarget.id}/pay`, {
@@ -459,7 +606,7 @@ export default function Invoices() {
           <div style="margin-bottom: 4px; color: #64748b;">Tổng tiền dịch vụ: <strong>${money(inv.subtotal || inv.total)}</strong></div>
           <div style="margin-bottom: 6px; font-size: 15px;">Tổng cộng thanh toán: <span class="total-amount">${money(inv.total)}</span></div>
           <div style="font-size: 12px; color: #64748b;">
-            Hình thức: <strong>${inv.payment_method === 'cash' ? 'Tiền mặt tại quầy' : inv.payment_method === 'transfer' ? 'Chuyển khoản ngân hàng' : 'Chưa thanh toán'}</strong>
+            Hình thức: <strong>${inv.payment_method === 'cash' ? 'Tiền mặt tại quầy' : inv.payment_method === 'transfer' ? 'Chuyển khoản ngân hàng' : inv.payment_method === 'zalopay' ? 'Ví / QR Code ZaloPay' : 'Chưa thanh toán'}</strong>
             ${inv.paid_at ? ` · Thu lúc: ${dayjs(inv.paid_at).format('HH:mm DD/MM/YYYY')}` : ''}
             ${inv.received_by_name ? ` · Thu ngân: ${inv.received_by_name}` : ''}
           </div>
@@ -667,6 +814,8 @@ export default function Invoices() {
           <Tag color="geekblue">💵 Tiền mặt</Tag>
         ) : m === 'transfer' ? (
           <Tag color="purple">💳 Chuyển khoản</Tag>
+        ) : m === 'zalopay' ? (
+          <Tag color="blue">📱 ZaloPay</Tag>
         ) : (
           <Text type="secondary">—</Text>
         )
@@ -754,6 +903,20 @@ export default function Invoices() {
                 style={{ background: '#0f8b8d', borderColor: '#0f8b8d', borderRadius: 6 }}
               >
                 Thu tiền
+              </Button>
+            )}
+            {!isFrontDesk && r.status === 'unpaid' && (
+              <Button
+                type="primary"
+                size="small"
+                icon={<QrcodeOutlined />}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  openInvoiceZaloPay(r)
+                }}
+                style={{ background: '#0068ff', borderColor: '#0068ff', borderRadius: 6 }}
+              >
+                QR ZaloPay
               </Button>
             )}
             <span onClick={(e) => e.stopPropagation()}>
@@ -898,6 +1061,7 @@ export default function Invoices() {
               { value: 'all', label: 'Tất cả hình thức' },
               { value: 'cash', label: '💵 Tiền mặt' },
               { value: 'transfer', label: '💳 Chuyển khoản' },
+              { value: 'zalopay', label: '📱 ZaloPay' },
             ]}
           />
 
@@ -1008,6 +1172,16 @@ export default function Invoices() {
                 style={{ background: '#0f8b8d', borderColor: '#0f8b8d' }}
               >
                 Thu tiền ngay
+              </Button>
+            )}
+            {!isFrontDesk && detailInvoice?.status === 'unpaid' && (
+              <Button
+                type="primary"
+                icon={<QrcodeOutlined />}
+                onClick={() => openInvoiceZaloPay(detailInvoice)}
+                style={{ background: '#0068ff', borderColor: '#0068ff' }}
+              >
+                Thanh toán QR ZaloPay
               </Button>
             )}
           </Space>
@@ -1122,7 +1296,11 @@ export default function Invoices() {
                 {detailInvoice.status === 'paid' && (
                   <>
                     <Descriptions.Item label="Hình thức thanh toán">
-                      {detailInvoice.payment_method === 'cash' ? '💵 Tiền mặt' : '💳 Chuyển khoản ngân hàng'}
+                      {detailInvoice.payment_method === 'cash'
+                        ? '💵 Tiền mặt'
+                        : detailInvoice.payment_method === 'transfer'
+                          ? '💳 Chuyển khoản ngân hàng'
+                          : '📱 Ví / QR Code ZaloPay'}
                     </Descriptions.Item>
                     <Descriptions.Item label="Thời gian thu">
                       {dayjs(detailInvoice.paid_at).format('HH:mm DD/MM/YYYY')}
@@ -1290,10 +1468,41 @@ export default function Invoices() {
                     label="1. Chọn khách hàng (chủ nuôi)"
                     rules={[{ required: true, message: 'Vui lòng chọn khách hàng' }]}
                   >
-                    <Select
+                    <SelectWithAddButton
                       showSearch
+                      loading={createMetaLoading}
                       placeholder="Gõ tìm khách hàng theo họ tên hoặc SĐT..."
-                      filterOption={(input, opt) => (opt?.searchStr ?? '').toLowerCase().includes(input.toLowerCase())}
+                      addTooltip="Thêm khách hàng mới nhanh"
+                      onAddClick={() => setQuickClientOpen(true)}
+                      onSearch={(val) => setClientSearchText(val)}
+                      filterOption={(input, opt) =>
+                        removeDiacritics(opt?.searchStr ?? '').includes(removeDiacritics(input))
+                      }
+                      notFoundContent={
+                        createMetaLoading ? (
+                          <div style={{ padding: 12, textAlign: 'center', color: '#64748b' }}>
+                            Đang tải danh sách khách hàng...
+                          </div>
+                        ) : (
+                          <div style={{ padding: '10px 8px', textAlign: 'center' }}>
+                            <div style={{ color: '#64748b', fontSize: 12, marginBottom: 6 }}>
+                              {clientSearchText.trim()
+                                ? `Không tìm thấy "${clientSearchText.trim()}"`
+                                : 'Chưa có khách hàng phù hợp'}
+                            </div>
+                            <Button
+                              type="primary"
+                              size="small"
+                              icon={<PlusOutlined />}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => setQuickClientOpen(true)}
+                              style={{ background: '#0f8b8d', borderColor: '#0f8b8d' }}
+                            >
+                              Thêm khách hàng mới nhanh
+                            </Button>
+                          </div>
+                        )
+                      }
                       onChange={(val) => {
                         setSelectedClientId(val)
                         createForm.setFieldValue('client_id', val)
@@ -1313,7 +1522,7 @@ export default function Invoices() {
                               <strong>{c.full_name}</strong> {c.phone ? `(📞 ${c.phone})` : ''}
                             </span>
                             <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
-                              {pets.filter((p) => p.client === c.id).length} bé cưng
+                              {pets.filter((p) => p.client === c.id && p.is_active !== false).length} bé cưng
                             </Tag>
                           </div>
                         ),
@@ -1328,9 +1537,12 @@ export default function Invoices() {
                     label="2. Chọn bé cưng của khách hàng này"
                     rules={[{ required: true, message: 'Vui lòng chọn bé cưng thực hiện dịch vụ' }]}
                   >
-                    <Select
+                    <SelectWithAddButton
                       placeholder={selectedClientId ? 'Chọn bé cưng của khách...' : 'Vui lòng chọn khách hàng ở mục 1 trước...'}
                       disabled={!selectedClientId || clientAvailablePets.length === 0}
+                      addDisabled={!selectedClientId}
+                      addTooltip={selectedClientId ? 'Thêm bé cưng mới cho khách này' : 'Vui lòng chọn khách hàng ở mục 1 trước'}
+                      onAddClick={() => setQuickPetTarget({})}
                       options={clientAvailablePets.map((p) => ({
                         value: p.id,
                         label: (
@@ -1354,7 +1566,18 @@ export default function Invoices() {
                   showIcon
                   style={{ marginBottom: 16, borderRadius: 8 }}
                   message="Khách hàng này chưa có thú cưng đăng ký"
-                  description="Vui lòng thêm thú cưng trong mục Quản lý Khách hàng trước khi lập dịch vụ tại quầy."
+                  description="Nhấn dấu + bên cạnh ô chọn bé cưng hoặc bấm nút bên cạnh để thêm nhanh thú cưng cho khách này."
+                  action={(
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<PlusOutlined />}
+                      onClick={() => setQuickPetTarget({})}
+                      style={{ background: '#0f8b8d', borderColor: '#0f8b8d' }}
+                    >
+                      Thêm thú cưng ngay
+                    </Button>
+                  )}
                 />
               )}
 
@@ -1417,6 +1640,7 @@ export default function Invoices() {
                       <Radio.Group>
                         <Radio value="cash">💵 Tiền mặt</Radio>
                         <Radio value="transfer">💳 Chuyển khoản (VietQR)</Radio>
+                        <Radio value="zalopay">📱 QR Code ZaloPay</Radio>
                       </Radio.Group>
                     </Form.Item>
                   ) : null
@@ -1435,7 +1659,7 @@ export default function Invoices() {
         onCancel={() => setPayModalOpen(false)}
         onOk={submitPay}
         confirmLoading={paying}
-        okText="Xác nhận đã thu tiền"
+        okText={payMethod === 'zalopay' ? 'Tạo mã QR ZaloPay' : 'Xác nhận đã thu tiền'}
         cancelText="Đóng"
         width={500}
       >
@@ -1458,8 +1682,21 @@ export default function Invoices() {
             <Radio value="transfer" style={{ padding: '8px 12px', border: '1px solid #e2e8f0', borderRadius: 6, width: '100%' }}>
               💳 <strong>Chuyển khoản ngân hàng / Quét mã VietQR</strong>
             </Radio>
+            <Radio value="zalopay" style={{ padding: '8px 12px', border: '1px solid #e2e8f0', borderRadius: 6, width: '100%' }}>
+              📱 <strong>Quét mã QR ZaloPay (Sandbox)</strong>
+            </Radio>
           </Space>
         </Radio.Group>
+
+        {payMethod === 'zalopay' && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginTop: 14 }}
+            message="Tạo mã QR ZaloPay tại quầy"
+            description="Nhấn «Tạo mã QR ZaloPay» để hiển thị mã QR cho khách quét hoặc mở cổng ZaloPay Sandbox, hóa đơn sẽ tự động gạch nợ ngay khi thanh toán xong."
+          />
+        )}
 
         {payMethod === 'transfer' && (
           <div style={{ marginTop: 14, background: '#f0fdfa', border: '1px solid #99f6e4', padding: '12px', borderRadius: 8 }}>
@@ -1499,6 +1736,37 @@ export default function Invoices() {
           placeholder="Nhập lý do hủy hóa đơn (bắt buộc)..."
         />
       </Modal>
+
+      <QuickClientModal
+        open={quickClientOpen}
+        initialSearch={clientSearchText}
+        onClose={() => setQuickClientOpen(false)}
+        onCreated={handleQuickClientCreated}
+      />
+
+      <PetFormModal
+        pet={quickPetTarget}
+        clientId={selectedClient?.id}
+        clientName={selectedClient?.full_name}
+        onClose={() => setQuickPetTarget(null)}
+        onSaved={handleQuickPetSaved}
+      />
+
+      <ZaloPayQrModal
+        open={zpModal.open}
+        targetType="invoice"
+        targetId={zpModal.targetId}
+        title={zpModal.title}
+        subtitle={zpModal.subtitle}
+        amount={zpModal.amount}
+        onPaid={(res) => {
+          loadInvoices()
+          if (detailOpen && detailInvoice?.id === zpModal.targetId && res?.invoice) {
+            setDetailInvoice(res.invoice)
+          }
+        }}
+        onClose={() => setZpModal((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   )
 }

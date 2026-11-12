@@ -17,9 +17,9 @@ def _next_invoice_no():
     return f'{prefix}{n:03d}'
 
 
-def create_invoice(booking):
-    """Sinh hóa đơn unpaid từ lịch; hỗ trợ tự động đánh dấu hoàn tất nếu đang tiến hành."""
-    if booking.status != 'completed':
+def create_invoice(booking, mark_completed=True, notify_created=True):
+    """Sinh hóa đơn từ lịch; hỗ trợ tự động đánh dấu hoàn tất (mặc định) hoặc lập trước khi thanh toán online."""
+    if mark_completed and booking.status != 'completed':
         booking.status = 'completed'
         if not booking.completed_at:
             booking.completed_at = timezone.now()
@@ -93,11 +93,12 @@ def create_invoice(booking):
         booking.total_price = subtotal
         booking.save(update_fields=['total_price'])
 
-    try:
-        from notifications.services import notify_invoice_created
-        notify_invoice_created(inv)
-    except Exception:
-        pass
+    if notify_created:
+        try:
+            from notifications.services import notify_invoice_created
+            notify_invoice_created(inv)
+        except Exception:
+            pass
 
     return inv
 

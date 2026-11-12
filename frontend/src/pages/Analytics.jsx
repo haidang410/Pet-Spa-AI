@@ -426,14 +426,17 @@ export default function Analytics() {
     )
   }
 
-  // Tiền mặt & Chuyển khoản
+  // Tiền mặt, Chuyển khoản & ZaloPay
   const cashTotal = financial.payment_methods?.cash?.total || 0
   const cashCount = financial.payment_methods?.cash?.count || 0
   const transferTotal = financial.payment_methods?.transfer?.total || 0
   const transferCount = financial.payment_methods?.transfer?.count || 0
+  const zalopayTotal = financial.payment_methods?.zalopay?.total || 0
+  const zalopayCount = financial.payment_methods?.zalopay?.count || 0
   const totalRev = financial.total_revenue || 1
   const cashPct = Math.round((cashTotal / totalRev) * 100)
-  const transferPct = 100 - cashPct
+  const transferPct = Math.min(100 - cashPct, Math.round((transferTotal / totalRev) * 100))
+  const zalopayPct = Math.max(0, 100 - cashPct - transferPct)
 
   return (
     <div style={{ paddingBottom: 40 }}>
@@ -1011,7 +1014,7 @@ export default function Analytics() {
 
                   {financial.total_revenue > 0 ? (
                     <div>
-                      {/* Thanh tỷ lệ hai màu */}
+                      {/* Thanh tỷ lệ ba màu */}
                       <div style={{ display: 'flex', height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: '#f1f5f9', marginBottom: 10 }}>
                         <div
                           style={{ width: `${cashPct}%`, backgroundColor: '#0f8b8d', transition: 'width 0.3s' }}
@@ -1021,9 +1024,13 @@ export default function Analytics() {
                           style={{ width: `${transferPct}%`, backgroundColor: '#3b82f6', transition: 'width 0.3s' }}
                           title={`Chuyển khoản: ${transferPct}%`}
                         />
+                        <div
+                          style={{ width: `${zalopayPct}%`, backgroundColor: '#7c3aed', transition: 'width 0.3s' }}
+                          title={`ZaloPay: ${zalopayPct}%`}
+                        />
                       </div>
                       <Row gutter={8}>
-                        <Col span={12}>
+                        <Col span={8}>
                           <div style={{ borderLeft: '3px solid #0f8b8d', paddingLeft: 8 }}>
                             <Text type="secondary" style={{ fontSize: 12 }}>Tiền mặt ({cashPct}%)</Text>
                             <div style={{ fontWeight: 700, fontSize: 13, color: '#0f8b8d' }}>
@@ -1032,13 +1039,22 @@ export default function Analytics() {
                             <div style={{ fontSize: 11, color: '#64748b' }}>{cashCount} giao dịch</div>
                           </div>
                         </Col>
-                        <Col span={12}>
+                        <Col span={8}>
                           <div style={{ borderLeft: '3px solid #3b82f6', paddingLeft: 8 }}>
                             <Text type="secondary" style={{ fontSize: 12 }}>Chuyển khoản ({transferPct}%)</Text>
                             <div style={{ fontWeight: 700, fontSize: 13, color: '#3b82f6' }}>
                               {money(transferTotal)}
                             </div>
                             <div style={{ fontSize: 11, color: '#64748b' }}>{transferCount} giao dịch</div>
+                          </div>
+                        </Col>
+                        <Col span={8}>
+                          <div style={{ borderLeft: '3px solid #7c3aed', paddingLeft: 8 }}>
+                            <Text type="secondary" style={{ fontSize: 12 }}>ZaloPay ({zalopayPct}%)</Text>
+                            <div style={{ fontWeight: 700, fontSize: 13, color: '#7c3aed' }}>
+                              {money(zalopayTotal)}
+                            </div>
+                            <div style={{ fontSize: 11, color: '#64748b' }}>{zalopayCount} giao dịch</div>
                           </div>
                         </Col>
                       </Row>

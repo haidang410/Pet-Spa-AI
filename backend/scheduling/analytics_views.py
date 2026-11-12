@@ -113,6 +113,8 @@ class AnalyticsOverviewView(APIView):
         cash_total = sum((i.total for i in cash_invoices), Decimal(0))
         transfer_invoices = paid_invoices.filter(payment_method=Invoice.Method.TRANSFER)
         transfer_total = sum((i.total for i in transfer_invoices), Decimal(0))
+        zalopay_invoices = paid_invoices.filter(payment_method=Invoice.Method.ZALOPAY)
+        zalopay_total = sum((i.total for i in zalopay_invoices), Decimal(0))
 
         unpaid_invoices = Invoice.objects.filter(
             status=Invoice.Status.UNPAID,
@@ -313,6 +315,7 @@ class AnalyticsOverviewView(APIView):
                 'payment_methods': {
                     'cash': {'count': cash_invoices.count(), 'total': int(cash_total)},
                     'transfer': {'count': transfer_invoices.count(), 'total': int(transfer_total)},
+                    'zalopay': {'count': zalopay_invoices.count(), 'total': int(zalopay_total)},
                 },
             },
             'bookings': {
